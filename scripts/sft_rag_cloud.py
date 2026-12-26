@@ -69,9 +69,9 @@ def stream_sft_examples(
     from datasets import load_dataset
 
     rng = random.Random(seed)
-    hotpot_it = iter(load_dataset("hotpotqa/hotpot_qa", "distractor", split="train", streaming=True).shuffle(seed=seed, buffer_size=2000))
-    squad_it = iter(load_dataset("rajpurkar/squad_v2", split="train", streaming=True).shuffle(seed=seed + 1, buffer_size=2000))
-    chat_it = iter(load_dataset("HuggingFaceH4/ultrachat_200k", split="train_sft", streaming=True).shuffle(seed=seed + 2, buffer_size=2000))
+    hotpot_it = iter(load_dataset("hotpotqa/hotpot_qa", "distractor", split="train", streaming=True))
+    squad_it = iter(load_dataset("rajpurkar/squad_v2", split="train", streaming=True))
+    chat_it = iter(load_dataset("HuggingFaceH4/ultrachat_200k", split="train_sft", streaming=True))
 
     while True:
         choice = rng.choices(["hotpot", "squad", "chat", "doc2code"], weights=[0.35, 0.25, 0.20, 0.20], k=1)[0]
@@ -209,6 +209,7 @@ def main() -> None:
                     use_tbptt=True,
                     memory_write_mask=prompt_mask,
                     causal_bank=True,
+                    grad_checkpoint=True,
                 )
                 loss_bd = compute_carousel_loss(
                     output=out,
