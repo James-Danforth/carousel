@@ -94,7 +94,8 @@ def _open_stream(dataset_name: str, config_name: str | None, seed: int, rank: in
     ds = load_dataset(dataset_name, name=config_name, split=split, streaming=True)
     if world_size > 1:
         ds = ds.shard(num_shards=world_size, index=rank)
-    return iter(ds.shuffle(seed=seed, buffer_size=256))
+    # Datasets are already shard-shuffled; skip in-memory shuffle buffer to keep container RAM tiny
+    return iter(ds)
 
 
 def _prefetch_stream(gen: Iterator[tuple[torch.Tensor, torch.Tensor]], maxsize: int = 16) -> Iterator[tuple[torch.Tensor, torch.Tensor]]:
@@ -376,29 +377,15 @@ def main() -> None:
             rank=rank,
             world_size=world_size,
         ),
-        maxsize=16,
+        maxsize=4,
     )
 
-    # Reserve 6 fixed validation batches from a distinct seed on rank 0
+    # Hold out the first 4 batches from the SAME stream for validation (avoids opening 3 extra parquet readers in RAM)
     val_batches: list[tuple[torch.Tensor, torch.Tensor]] = []
     if is_main:
-        val_stream = stream_three_way_batches(
-            tokenizer=tok,
-            cosmo_ds=args.cosmo_dataset,
-            cosmo_cfg=args.cosmo_config or None,
-            edu_ds=args.edu_dataset,
-            edu_cfg=args.edu_config or None,
-            code_ds=args.code_dataset or None,
-            code_cfg=args.code_config or None,
-            code_split=args.code_split,
-            weights=weights,
-            seq_len=args.seq_len,
-            batch_size=args.batch_size,
-            seed=999_999,
-            rank=0,
-            world_size=1,
-        )
-        val_batches = [next(val_stream) for _ in range(6)]
+        print("[Data] Loading 4 held-out validation batches...", flush=True)
+        val_batches = [next(batch_stream) for _ in range(4)]
+        print("[Data] Ready! Starting GPU training step 1...", flush=True)
 
     amp_dtype = torch.bfloat16 if (device.type == "cuda" and torch.cuda.is_bf16_supported()) else torch.float32
     use_amp = device.type == "cuda" and amp_dtype != torch.float32
