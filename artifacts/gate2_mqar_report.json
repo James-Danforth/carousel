@@ -1,0 +1,38 @@
+{
+  "device": "cuda",
+  "steps_per_run": 600,
+  "phase1": {
+    "mqar_512_learned": {
+      "val_loss": 6.4102,
+      "val_tok_acc": 0.0016,
+      "peak_vram_mb": 1382.2,
+      "wall_time_s": 511.4
+    },
+    "mqar_512_fifo": {
+      "val_loss": 6.3512,
+      "val_tok_acc": 0.0016,
+      "peak_vram_mb": 1294.0,
+      "wall_time_s": 365.4
+    },
+    "mqar_512_lru": {
+      "val_loss": 6.3542,
+      "val_tok_acc": 0.0016,
+      "peak_vram_mb": 1294.8,
+      "wall_time_s": 374.9
+    },
+    "vram_scaling_mb": {
+      "dense_full_kv": {
+        "256": 377.5,
+        "1024": 400.6,
+        "2048": 434.5,
+        "4096": 492.6
+      },
+      "carousel_o1_slots": {
+        "256": 416.1,
+        "1024": 535.5,
+        "2048": 875.7,
+        "4096": 2140.8
+      }
+    }
+  }
+}

@@ -1,0 +1,14 @@
+# Python / local artifacts
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+artifacts/*.pt
+checkpoints/
+
+# Terraform secrets & state (NEVER commit!)
+infra/runpod/terraform.tfvars
+infra/runpod/*.tfstate
+infra/runpod/*.tfstate.*
+infra/runpod/.terraform/

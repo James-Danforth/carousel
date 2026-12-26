@@ -1,0 +1,73 @@
+{
+  "train_services": 48,
+  "unseen_test_services": 16,
+  "steps": 500,
+  "dense_25m_no_rag": {
+    "params_m": 24.65,
+    "unseen_exact_match": 0.0,
+    "peak_vram_mb": 792.1,
+    "wall_time_s": 0.0
+  },
+  "carousel_25m_autonomous_rag": {
+    "params_m": 25.48,
+    "peak_vram_mb": 2536.7,
+    "wall_time_s": 703.9,
+    "unseen_services": 16,
+    "fetch_rag_trigger_rate": 0.0,
+    "two_hop_retrieval_recall": 1.0,
+    "exact_match_acc": 0.0,
+    "eval_time_s": 72.59,
+    "samples": [
+      {
+        "service": "svc_wisp",
+        "expected": "call_wisp('DELETE','/v3/wisp','X-Wisp-Key','sc_15')",
+        "predicted": "call_wisp('PUT','/v1/wisp','X-Wispis-Key','sc_95')",
+        "exact": false
+      },
+      {
+        "service": "svc_xylem",
+        "expected": "call_xylem('POST','/v1/xylem','X-Xylem-Key','sc_54')",
+        "predicted": "call_xymg('PUT','/v1/leymy','X-Yxym-Key','sc_95')",
+        "exact": false
+      },
+      {
+        "service": "svc_yoke",
+        "expected": "call_yoke('POST','/v1/yoke','X-Yoke-Key','sc_64')",
+        "predicted": "call_okeok('PUT','/v2/okeok','X-Okeok-Key','sc_97')",
+        "exact": false
+      },
+      {
+        "service": "svc_zenith",
+        "expected": "call_zenith('PUT','/v2/zenith','X-Zenith-Key','sc_44')",
+        "predicted": "call_zieni('PUT','/v2/enieni','X-Ienieni-Key','sc_97')",
+        "exact": false
+      }
+    ]
+  },
+  "streaming_o1_memory_scaling": {
+    "1024": {
+      "carousel_state_mb": 0.297,
+      "dense_25m_kv_mb": 12.0,
+      "dense_500m_kv_mb": 96.0,
+      "reduction_vs_500m": "323.4x"
+    },
+    "4096": {
+      "carousel_state_mb": 0.297,
+      "dense_25m_kv_mb": 48.0,
+      "dense_500m_kv_mb": 384.0,
+      "reduction_vs_500m": "1293.5x"
+    },
+    "16384": {
+      "carousel_state_mb": 0.297,
+      "dense_25m_kv_mb": 192.0,
+      "dense_500m_kv_mb": 1536.0,
+      "reduction_vs_500m": "5173.9x"
+    },
+    "32768": {
+      "carousel_state_mb": 0.297,
+      "dense_25m_kv_mb": 384.0,
+      "dense_500m_kv_mb": 3072.0,
+      "reduction_vs_500m": "10347.8x"
+    }
+  }
+}
