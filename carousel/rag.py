@@ -19,9 +19,38 @@ class RetrievedDoc:
     title: str
     content: str
     score: float
+    domain: str = "general"
 
 
 _WORD_RE = re.compile(r"[A-Za-z0-9_]+")
+
+# Lightweight zero-latency keyword router for multi-domain coding RAG (100% external to model)
+DOMAIN_KEYWORDS: dict[str, set[str]] = {
+    "python": {"python", "py", "pip", "venv", "pytest", "pytorch", "torch", "numpy", "pandas", "fastapi", "asyncio", "pydantic", "def", "dataclass"},
+    "bash": {"bash", "shell", "sh", "zsh", "grep", "awk", "sed", "xargs", "find", "chmod", "systemd", "systemctl", "journalctl", "cron", "tmux", "ssh", "curl", "git", "linux", "apt"},
+    "terraform": {"terraform", "tf", "tfvars", "hcl", "tfstate", "provider", "resource", "module", "tofu"},
+    "yaml_iac": {"yaml", "yml", "cloudformation", "cfn", "ansible", "playbook", "kubernetes", "k8s", "helm", "compose", "github", "gitlab", "pipeline", "workflow", "ci", "cd", "actions"},
+    "docker": {"docker", "dockerfile", "container", "buildkit", "dockerignore", "registry", "podman"},
+    "sql": {"sql", "sqlite", "postgres", "postgresql", "mysql", "bigquery", "select", "join", "index", "table", "query"},
+    "rust": {"rust", "cargo", "rustc", "crate", "tokio", "serde", "borrow", "lifetime", "impl", "trait"},
+    "gcp": {"gcp", "gcloud", "gke", "cloudrun", "gcs", "iam", "bigquery", "pubsub", "vertex", "google"},
+    "runpod": {"runpod", "runpodctl", "network_volume", "gpu_type_id", "pod_id"},
+    "json": {"json", "jq", "openapi", "swagger", "schema"},
+}
+
+
+def detect_domains(query_text: str, available_domains: set[str] | None = None) -> list[str]:
+    """Detect matching coding domain(s) from query keywords (< 1 ms, multi-domain safe)."""
+    if not query_text:
+        return []
+    toks = set(_tokenize_bm25(query_text))
+    matched: list[str] = []
+    for dom, kws in DOMAIN_KEYWORDS.items():
+        if available_domains is not None and dom not in available_domains:
+            continue
+        if toks & kws:
+            matched.append(dom)
+    return matched
 
 
 def _tokenize_bm25(text: str) -> list[str]:
@@ -29,30 +58,38 @@ def _tokenize_bm25(text: str) -> list[str]:
 
 
 class LocalRAGStore:
-    """Lightweight SQLite-backed hybrid dense-vector + BM25 document store.
+    """Lightweight SQLite-backed hybrid dense-vector + BM25 document store with domain routing.
 
     Accepts 512-d normalized retrieval vectors q_rag from Carousel-25M's RAG bus,
-    optionally fused with BM25 lexical matching when text query terms are provided.
+    optionally fused with BM25 lexical matching and zero-latency domain filtering
+    so multiple languages/stacks share one portable SQLite file without cross-language noise.
     """
 
     def __init__(self, db_path: str | Path = ":memory:", dim: int = 512) -> None:
         self.db_path = str(db_path)
         self.dim = dim
-        self.conn = sqlite3.connect(self.db_path)
+        self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self.conn.execute(
             """
             CREATE TABLE IF NOT EXISTS documents (
                 doc_id TEXT PRIMARY KEY,
                 title TEXT NOT NULL,
                 content TEXT NOT NULL,
-                embedding BLOB NOT NULL
+                embedding BLOB NOT NULL,
+                domain TEXT NOT NULL DEFAULT 'general'
             )
             """
         )
+        # Auto-migrate existing DBs created before the `domain` column existed
+        cols = {row[1] for row in self.conn.execute("PRAGMA table_info(documents)").fetchall()}
+        if "domain" not in cols:
+            self.conn.execute("ALTER TABLE documents ADD COLUMN domain TEXT NOT NULL DEFAULT 'general'")
         self.conn.commit()
         self._doc_ids: list[str] = []
         self._titles: list[str] = []
         self._contents: list[str] = []
+        self._domains: list[str] = []
+        self._available_domains: set[str] = set()
         self._embeddings: np.ndarray | None = None
         self._bm25_tfs: list[Counter[str]] = []
         self._bm25_df: Counter[str] = Counter()
@@ -64,10 +101,11 @@ class LocalRAGStore:
 
     def add_documents(
         self,
-        docs: list[tuple[str, str, str]],
+        docs: list[tuple[str, str, str]] | list[tuple[str, str, str, str]],
         embeddings: np.ndarray | torch.Tensor,
+        domain: str = "general",
     ) -> None:
-        """Insert or replace (doc_id, title, content) rows with normalized [N, d] embeddings."""
+        """Insert or replace (doc_id, title, content[, domain]) rows with normalized [N, d] embeddings."""
         if isinstance(embeddings, torch.Tensor):
             emb_np = embeddings.detach().cpu().float().numpy()
         else:
@@ -77,32 +115,39 @@ class LocalRAGStore:
         norms = np.linalg.norm(emb_np, axis=1, keepdims=True)
         emb_np = emb_np / np.maximum(norms, 1e-8)
 
-        rows = [
-            (doc_id, title, content, emb_np[i].astype(np.float32).tobytes())
-            for i, (doc_id, title, content) in enumerate(docs)
-        ]
+        rows = []
+        for i, doc in enumerate(docs):
+            if len(doc) == 4:
+                doc_id, title, content, dom = doc
+            else:
+                doc_id, title, content = doc
+                dom = domain
+            rows.append((doc_id, title, content, emb_np[i].astype(np.float32).tobytes(), dom))
+
         self.conn.executemany(
-            "INSERT OR REPLACE INTO documents (doc_id, title, content, embedding) VALUES (?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO documents (doc_id, title, content, embedding, domain) VALUES (?, ?, ?, ?, ?)",
             rows,
         )
         self.conn.commit()
         self._reload_index()
 
     def _reload_index(self) -> None:
-        cur = self.conn.execute("SELECT doc_id, title, content, embedding FROM documents ORDER BY rowid")
+        cur = self.conn.execute("SELECT doc_id, title, content, embedding, domain FROM documents ORDER BY rowid")
         rows = cur.fetchall()
         self._doc_ids = []
         self._titles = []
         self._contents = []
+        self._domains = []
         embs = []
         self._bm25_tfs = []
         self._bm25_df = Counter()
 
         total_len = 0
-        for doc_id, title, content, blob in rows:
+        for doc_id, title, content, blob, dom in rows:
             self._doc_ids.append(doc_id)
             self._titles.append(title)
             self._contents.append(content)
+            self._domains.append(dom or "general")
             embs.append(np.frombuffer(blob, dtype=np.float32))
             toks = _tokenize_bm25(f"{title} {content}")
             total_len += len(toks)
@@ -111,6 +156,7 @@ class LocalRAGStore:
             for term in tf:
                 self._bm25_df[term] += 1
 
+        self._available_domains = set(self._domains)
         self._embeddings = np.stack(embs, axis=0) if embs else None
         self._avg_dl = total_len / max(len(rows), 1)
 
@@ -145,11 +191,27 @@ class LocalRAGStore:
         query_text: str | None = None,
         top_k: int = 3,
         alpha_dense: float = 0.7,
+        domains: list[str] | str | None = None,
+        auto_route: bool = True,
     ) -> list[RetrievedDoc]:
-        """Hybrid dense cosine + BM25 search returning top-k documents."""
+        """Hybrid dense cosine + BM25 search with optional explicit or automatic domain routing."""
         n_docs = len(self._doc_ids)
         if n_docs == 0:
             return []
+
+        # Determine active domain filter (explicit > auto-detected > global fallback)
+        active_domains: set[str] | None = None
+        if isinstance(domains, str) and domains:
+            active_domains = {domains}
+        elif isinstance(domains, list) and domains:
+            active_domains = set(domains)
+        elif auto_route and query_text:
+            detected = detect_domains(query_text, self._available_domains)
+            if detected:
+                active_domains = set(detected)
+                # Always keep the active repo (`workspace`) eligible alongside language docs
+                if "workspace" in self._available_domains:
+                    active_domains.add("workspace")
 
         dense_scores = np.zeros(n_docs, dtype=np.float32)
         if query_vec is not None and self._embeddings is not None:
@@ -166,14 +228,27 @@ class LocalRAGStore:
         else:
             final_scores = dense_scores
 
-        k = min(top_k, n_docs)
-        top_idx = np.argsort(-final_scores)[:k]
+        if active_domains is not None:
+            cand_idx = [i for i, d in enumerate(self._domains) if d in active_domains]
+            if cand_idx:
+                cand_scores = final_scores[cand_idx]
+                k = min(top_k, len(cand_idx))
+                top_local = np.argsort(-cand_scores)[:k]
+                top_idx = [cand_idx[j] for j in top_local]
+            else:
+                k = min(top_k, n_docs)
+                top_idx = list(np.argsort(-final_scores)[:k])
+        else:
+            k = min(top_k, n_docs)
+            top_idx = list(np.argsort(-final_scores)[:k])
+
         return [
             RetrievedDoc(
                 doc_id=self._doc_ids[i],
                 title=self._titles[i],
                 content=self._contents[i],
                 score=float(final_scores[i]),
+                domain=self._domains[i],
             )
             for i in top_idx
         ]

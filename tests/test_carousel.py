@@ -183,3 +183,23 @@ def test_strict_causality_no_future_leakage():
     # MUST be 100% identical despite completely different future tokens 32..47!
     max_diff = (out1.logits[:, :32, :] - out2.logits[:, :32, :]).abs().max().item()
     assert max_diff < 1e-5, f"Future token leakage detected! max_diff={max_diff}"
+
+
+def test_rag_domain_routing():
+    store = LocalRAGStore(":memory:", dim=16)
+    e = torch.ones(3, 16)
+    store.add_documents(
+        [
+            ("py1", "Python JSON", "Use json.loads in Python to parse strings", "python"),
+            ("rs1", "Rust Serde", "Use serde_json::from_str in Rust to parse strings", "rust"),
+            ("tf1", "Terraform Pod", "Use runpod_pod resource in Terraform HCL", "terraform"),
+        ],
+        e,
+    )
+    py_hits = store.search(query_text="How do I parse strings in Python?", top_k=1)
+    assert len(py_hits) == 1 and py_hits[0].domain == "python"
+    rs_hits = store.search(query_text="How do I parse strings in Rust?", top_k=1)
+    assert len(rs_hits) == 1 and rs_hits[0].domain == "rust"
+    tf_hits = store.search(query_text="How do I declare a Terraform resource?", top_k=1)
+    assert len(tf_hits) == 1 and tf_hits[0].domain == "terraform"
+    store.close()

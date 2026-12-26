@@ -13,9 +13,14 @@ dependencies = [
     "tqdm>=4.66",
 ]
 
+[project.scripts]
+carousel-serve = "scripts.serve:main"
+carousel-chat = "scripts.chat:main"
+carousel-index = "scripts.index_docs:main"
+
 [project.entry-points."vllm.general_plugins"]
 carousel_25m = "carousel.vllm_plugin:register"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["carousel*"]
+include = ["carousel*", "scripts*"]
