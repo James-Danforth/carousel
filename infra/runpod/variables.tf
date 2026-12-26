@@ -17,10 +17,22 @@ variable "volume_name" {
   default     = "carousel-25m-storage"
 }
 
+variable "use_network_volume" {
+  description = "If true, creates a separate runpod_network_volume (locks pod to one rack/DC). If false (recommended for 4090 availability), uses the pod's built-in persistent_volume across any US data center."
+  type        = bool
+  default     = false
+}
+
 variable "data_center" {
-  description = "RunPod data center ID (volume and pod must share the same data center; e.g. US-TX-3, US-CA-2, US-KS-2, EU-RO-1)."
+  description = "RunPod data center ID (used when use_network_volume = true)."
   type        = string
   default     = "US-TX-3"
+}
+
+variable "us_data_centers" {
+  description = "Candidate US data centers when use_network_volume = false (RunPod picks whichever has a free GPU)."
+  type        = list(string)
+  default     = ["US-TX-3", "US-IL-1", "US-KS-2", "US-MO-1", "US-MO-2", "US-WA-1", "US-CA-2", "US-GA-2", "US-NE-1", "US-CO-1"]
 }
 
 variable "gpu_type_id" {

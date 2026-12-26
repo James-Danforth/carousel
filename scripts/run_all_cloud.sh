@@ -21,7 +21,7 @@ python scripts/pretrain_cloud.py \
     --d-model 512 --l1-slots 512 --l2-slots 64 --scratchpad-slots 32 \
     --eviction learned \
     --tokens "${TOKENS}" \
-    --seq-len 1024 --batch-size 6 --grad-accum 20 --compile \
+    --seq-len 1024 --batch-size 16 --grad-accum 8 --grad-ckpt --compile \
     --save-dir "${STAGE1_DIR}"
 
 echo "=== [2/2] Stage 1 complete! Starting Stage 2 RAG + Chat SFT -> ${STAGE2_DIR} ==="

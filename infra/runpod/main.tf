@@ -1,4 +1,5 @@
 resource "runpod_network_volume" "checkpoints" {
+  count       = var.use_network_volume ? 1 : 0
   name        = var.volume_name
   size        = var.volume_size_gb
   data_center = var.data_center
@@ -15,13 +16,18 @@ resource "runpod_pod" "trainer" {
 
   start_ssh     = true
   start_jupyter = false
-  ports         = ["22/tcp"]
 
-  data_center_ids = [runpod_network_volume.checkpoints.data_center]
-  network_volumes = [
+  # Built-in persistent pod volume (/workspace) when not locked to a single network-volume rack
+  persistent_volume = var.use_network_volume ? null : {
+    size = var.volume_size_gb
+    path = var.mount_path
+  }
+
+  data_center_ids = var.use_network_volume ? [runpod_network_volume.checkpoints[0].data_center] : var.us_data_centers
+  network_volumes = var.use_network_volume ? [
     {
-      volume_id = runpod_network_volume.checkpoints.id
+      volume_id = runpod_network_volume.checkpoints[0].id
       path      = var.mount_path
     }
-  ]
+  ] : null
 }

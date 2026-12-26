@@ -4,13 +4,13 @@ output "pod_id" {
 }
 
 output "network_volume_id" {
-  description = "Persistent network volume ID mounted at /workspace."
-  value       = runpod_network_volume.checkpoints.id
+  description = "Persistent network volume ID (null when using built-in pod persistent_volume)."
+  value       = var.use_network_volume ? runpod_network_volume.checkpoints[0].id : null
 }
 
 output "data_center" {
-  description = "Data center hosting both the network volume and the pod."
-  value       = runpod_network_volume.checkpoints.data_center
+  description = "Data center hosting the pod."
+  value       = runpod_pod.trainer.data_center_id
 }
 
 output "mount_path" {

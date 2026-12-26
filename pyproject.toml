@@ -13,6 +13,9 @@ dependencies = [
     "tqdm>=4.66",
 ]
 
+[project.entry-points."vllm.general_plugins"]
+carousel_25m = "carousel.vllm_plugin:register"
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["carousel*"]
