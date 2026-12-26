@@ -284,7 +284,8 @@ class TwoTierSlotMemory(nn.Module):
         evict_mask = touched * occupied * (c_max_slot < self.merge_threshold).to(dtype=x_chunk.dtype)
         evict_weight = evict_mask * eff_gate  # [B, K]
 
-        if evict_weight.detach().sum() > 0:
+        # Always compute L2 delta unconditionally (no data-dependent Python branch -> zero torch.compile graph breaks)
+        if self.l2_slots > 0:
             new_l2_k, new_l2_v = self._fold_into_l2(
                 state.l2_k, state.l2_v, state.l1_k, state.l1_v, evict_weight
             )

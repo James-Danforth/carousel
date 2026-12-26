@@ -35,7 +35,9 @@ import argparse
 import json
 import math
 import os
+import queue
 import random
+import threading
 import time
 from pathlib import Path
 from typing import Iterator
@@ -92,7 +94,27 @@ def _open_stream(dataset_name: str, config_name: str | None, seed: int, rank: in
     ds = load_dataset(dataset_name, name=config_name, split=split, streaming=True)
     if world_size > 1:
         ds = ds.shard(num_shards=world_size, index=rank)
-    return iter(ds.shuffle(seed=seed, buffer_size=5000))
+    return iter(ds.shuffle(seed=seed, buffer_size=256))
+
+
+def _prefetch_stream(gen: Iterator[tuple[torch.Tensor, torch.Tensor]], maxsize: int = 16) -> Iterator[tuple[torch.Tensor, torch.Tensor]]:
+    """Run CPU dataset streaming + BPE tokenization in a background thread so the GPU never waits."""
+    q: queue.Queue = queue.Queue(maxsize=maxsize)
+
+    def _worker() -> None:
+        try:
+            for item in gen:
+                q.put(item)
+        except Exception as exc:
+            q.put(exc)
+
+    t = threading.Thread(target=_worker, daemon=True)
+    t.start()
+    while True:
+        item = q.get()
+        if isinstance(item, Exception):
+            raise item
+        yield item
 
 
 def train_real_tokenizer(
@@ -337,24 +359,27 @@ def main() -> None:
             flush=True,
         )
 
-    batch_stream = stream_three_way_batches(
-        tokenizer=tok,
-        cosmo_ds=args.cosmo_dataset,
-        cosmo_cfg=args.cosmo_config or None,
-        edu_ds=args.edu_dataset,
-        edu_cfg=args.edu_config or None,
-        code_ds=args.code_dataset or None,
-        code_cfg=args.code_config or None,
-        code_split=args.code_split,
-        weights=weights,
-        seq_len=args.seq_len,
-        batch_size=args.batch_size,
-        seed=args.seed + start_step,
-        rank=rank,
-        world_size=world_size,
+    batch_stream = _prefetch_stream(
+        stream_three_way_batches(
+            tokenizer=tok,
+            cosmo_ds=args.cosmo_dataset,
+            cosmo_cfg=args.cosmo_config or None,
+            edu_ds=args.edu_dataset,
+            edu_cfg=args.edu_config or None,
+            code_ds=args.code_dataset or None,
+            code_cfg=args.code_config or None,
+            code_split=args.code_split,
+            weights=weights,
+            seq_len=args.seq_len,
+            batch_size=args.batch_size,
+            seed=args.seed + start_step,
+            rank=rank,
+            world_size=world_size,
+        ),
+        maxsize=16,
     )
 
-    # Reserve 12 fixed validation batches from a distinct seed on rank 0
+    # Reserve 6 fixed validation batches from a distinct seed on rank 0
     val_batches: list[tuple[torch.Tensor, torch.Tensor]] = []
     if is_main:
         val_stream = stream_three_way_batches(
@@ -373,7 +398,7 @@ def main() -> None:
             rank=0,
             world_size=1,
         )
-        val_batches = [next(val_stream) for _ in range(12)]
+        val_batches = [next(val_stream) for _ in range(6)]
 
     amp_dtype = torch.bfloat16 if (device.type == "cuda" and torch.cuda.is_bf16_supported()) else torch.float32
     use_amp = device.type == "cuda" and amp_dtype != torch.float32
