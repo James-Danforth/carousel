@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 
 SPECIAL_TOKENS = [
@@ -57,10 +58,12 @@ class ByteFallbackBPETokenizer:
         self._id_to_bytes: dict[int, bytes] = {
             BYTE_OFFSET + b: bytes([b]) for b in range(256)
         }
+        self._chunk_cache: dict[str, list[int]] = {}
         self._rebuild_tables()
 
     def _rebuild_tables(self) -> None:
         self._merge_ranks = {}
+        self._chunk_cache.clear()
         self._id_to_bytes = {BYTE_OFFSET + b: bytes([b]) for b in range(256)}
         for idx, pair in enumerate(self.merges):
             new_id = MERGE_OFFSET + idx
@@ -126,6 +129,9 @@ class ByteFallbackBPETokenizer:
         self._rebuild_tables()
 
     def _encode_chunk(self, chunk: str) -> list[int]:
+        cached = self._chunk_cache.get(chunk)
+        if cached is not None:
+            return cached
         ids = [BYTE_OFFSET + b for b in chunk.encode("utf-8")]
         if not self._merge_ranks or len(ids) < 2:
             return ids
@@ -152,6 +158,8 @@ class ByteFallbackBPETokenizer:
                     out.append(ids[i])
                     i += 1
             ids = out
+        if len(self._chunk_cache) < 65536:
+            self._chunk_cache[chunk] = ids
         return ids
 
     def encode(self, text: str, add_bos: bool = False, add_eos: bool = False) -> list[int]:
