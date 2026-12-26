@@ -1,0 +1,126 @@
+{
+  "device": "cuda",
+  "steps_per_run": 120,
+  "phase0": {
+    "mqar": {
+      "params_m": 24.65,
+      "val_loss": 6.3463,
+      "val_tok_acc": 0.0016,
+      "peak_vram_mb": 789.8,
+      "wall_time_s": 51.6
+    },
+    "tinystories": {
+      "val_loss": 0.2025,
+      "val_tok_acc": 0.9168,
+      "peak_vram_mb": 850.2,
+      "wall_time_s": 39.4
+    }
+  },
+  "phase1": {
+    "mqar_512_learned": {
+      "val_loss": 6.4713,
+      "val_tok_acc": 0.0031,
+      "peak_vram_mb": 1071.4,
+      "wall_time_s": 105.0
+    },
+    "mqar_512_fifo": {
+      "val_loss": 6.4664,
+      "val_tok_acc": 0.0031,
+      "peak_vram_mb": 998.4,
+      "wall_time_s": 91.7
+    },
+    "mqar_512_lru": {
+      "val_loss": 6.4661,
+      "val_tok_acc": 0.0031,
+      "peak_vram_mb": 993.7,
+      "wall_time_s": 72.7
+    },
+    "vram_scaling_mb": {
+      "dense_full_kv": {
+        "256": 373.5,
+        "1024": 398.2,
+        "2048": 430.8,
+        "4096": 489.9
+      },
+      "carousel_o1_slots": {
+        "256": 410.4,
+        "1024": 445.8,
+        "2048": 506.0,
+        "4096": 676.0
+      }
+    }
+  },
+  "phase2": {
+    "multihop_graph": {
+      "dense_25m": {
+        "val_loss": 1.0648,
+        "val_tok_acc": 0.6896,
+        "val_exact_acc": 0.0688,
+        "peak_vram_mb": 790.1
+      },
+      "carousel_25m": {
+        "params_m": 25.35,
+        "val_loss": 1.072,
+        "val_tok_acc": 0.6708,
+        "val_exact_acc": 0.0125,
+        "peak_vram_mb": 2333.0,
+        "depth_exact_acc": {
+          "T=2": 0.0375,
+          "T=4": 0.0437,
+          "T=6": 0.0437,
+          "T=8": 0.0437
+        }
+      }
+    },
+    "logic_grid": {
+      "dense_25m": {
+        "val_loss": 0.0003,
+        "val_tok_acc": 1.0,
+        "val_exact_acc": 1.0,
+        "peak_vram_mb": 727.2
+      },
+      "carousel_25m": {
+        "params_m": 25.35,
+        "val_loss": 0.0003,
+        "val_tok_acc": 1.0,
+        "val_exact_acc": 1.0,
+        "peak_vram_mb": 2053.3,
+        "depth_exact_acc": {
+          "T=2": 1.0,
+          "T=4": 1.0,
+          "T=6": 1.0,
+          "T=8": 1.0
+        }
+      }
+    },
+    "json_spec": {
+      "dense_25m": {
+        "val_loss": 0.2671,
+        "val_tok_acc": 0.8719,
+        "val_exact_acc": 0.5312,
+        "peak_vram_mb": 874.2
+      },
+      "carousel_25m": {
+        "params_m": 25.35,
+        "val_loss": 0.2438,
+        "val_tok_acc": 0.8844,
+        "val_exact_acc": 0.5625,
+        "peak_vram_mb": 2597.0,
+        "depth_exact_acc": {
+          "T=2": 0.5188,
+          "T=4": 0.575,
+          "T=6": 0.5875,
+          "T=8": 0.575
+        }
+      }
+    }
+  },
+  "phase3": {
+    "val_loss": 0.0012,
+    "val_tok_acc": 1.0,
+    "val_exact_acc": 1.0,
+    "peak_vram_mb": 2288.0,
+    "runtime_6req_ms": 270.8,
+    "runtime_avg_ticks": 3.33
+  }
+}
