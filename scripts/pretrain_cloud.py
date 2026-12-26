@@ -86,10 +86,10 @@ def _extract_text(row: dict, source: str) -> str:
     return row.get("text") or row.get("content") or ""
 
 
-def _open_stream(dataset_name: str, config_name: str | None, seed: int, rank: int, world_size: int):
+def _open_stream(dataset_name: str, config_name: str | None, seed: int, rank: int, world_size: int, split: str = "train"):
     from datasets import load_dataset
 
-    ds = load_dataset(dataset_name, name=config_name, split="train", streaming=True)
+    ds = load_dataset(dataset_name, name=config_name, split=split, streaming=True)
     if world_size > 1:
         ds = ds.shard(num_shards=world_size, index=rank)
     return iter(ds.shuffle(seed=seed, buffer_size=5000))
@@ -102,6 +102,8 @@ def train_real_tokenizer(
     edu_ds: str,
     edu_cfg: str | None,
     code_ds: str | None,
+    code_cfg: str | None = "split_0",
+    code_split: str = "split_0",
     vocab_size: int = 8192,
     sample_docs: int = 2500,
     seed: int = 42,
@@ -110,11 +112,11 @@ def train_real_tokenizer(
     print(f"[Tokenizer] Streaming {sample_docs} real docs to train V={vocab_size} BPE...", flush=True)
     t0 = time.perf_counter()
     iters = [
-        ("cosmo", _open_stream(cosmo_ds, cosmo_cfg, seed, 0, 1)),
-        ("edu", _open_stream(edu_ds, edu_cfg, seed + 1, 0, 1)),
+        ("cosmo", _open_stream(cosmo_ds, cosmo_cfg, seed, 0, 1, split="train")),
+        ("edu", _open_stream(edu_ds, edu_cfg, seed + 1, 0, 1, split="train")),
     ]
     if code_ds:
-        iters.append(("code_reasoning", _open_stream(code_ds, None, seed + 2, 0, 1)))
+        iters.append(("code_reasoning", _open_stream(code_ds, code_cfg, seed + 2, 0, 1, split=code_split)))
 
     texts: list[str] = []
     for i in range(sample_docs):
@@ -145,6 +147,8 @@ def stream_three_way_batches(
     edu_ds: str,
     edu_cfg: str | None,
     code_ds: str | None,
+    code_cfg: str | None,
+    code_split: str,
     weights: tuple[float, float, float],
     seq_len: int,
     batch_size: int,
@@ -154,18 +158,18 @@ def stream_three_way_batches(
 ) -> Iterator[tuple[torch.Tensor, torch.Tensor]]:
     """Interleave Cosmopedia-v2 (45%) + FineWeb-Edu (35%) + OpenCodeReasoning (20%)."""
     rng = random.Random(seed + rank * 997)
-    sources: list[tuple[str, str, str | None, float]] = [
-        ("cosmo", cosmo_ds, cosmo_cfg, weights[0]),
-        ("edu", edu_ds, edu_cfg, weights[1]),
+    sources: list[tuple[str, str, str | None, str, float]] = [
+        ("cosmo", cosmo_ds, cosmo_cfg, "train", weights[0]),
+        ("edu", edu_ds, edu_cfg, "train", weights[1]),
     ]
     if code_ds and weights[2] > 0.0:
-        sources.append(("code_reasoning", code_ds, None, weights[2]))
+        sources.append(("code_reasoning", code_ds, code_cfg, code_split, weights[2]))
 
-    total_w = sum(s[3] for s in sources)
-    probs = [s[3] / total_w for s in sources]
+    total_w = sum(s[4] for s in sources)
+    probs = [s[4] / total_w for s in sources]
     iters = [
-        _open_stream(ds_name, cfg_name, seed + i * 17, rank, world_size)
-        for i, (_, ds_name, cfg_name, _) in enumerate(sources)
+        _open_stream(ds_name, cfg_name, seed + i * 17, rank, world_size, split=sp)
+        for i, (_, ds_name, cfg_name, sp, _) in enumerate(sources)
     ]
 
     token_buf: list[int] = []
@@ -174,11 +178,11 @@ def stream_three_way_batches(
     while True:
         while len(token_buf) < need:
             idx = rng.choices(range(len(sources)), weights=probs, k=1)[0]
-            src_kind, ds_name, cfg_name, _ = sources[idx]
+            src_kind, ds_name, cfg_name, sp, _ = sources[idx]
             try:
                 row = next(iters[idx])
             except StopIteration:
-                iters[idx] = _open_stream(ds_name, cfg_name, rng.randint(0, 1_000_000), rank, world_size)
+                iters[idx] = _open_stream(ds_name, cfg_name, rng.randint(0, 1_000_000), rank, world_size, split=sp)
                 row = next(iters[idx])
             text = _extract_text(row, src_kind)
             if not text:
@@ -221,13 +225,15 @@ def main() -> None:
     parser.add_argument("--edu-dataset", type=str, default="HuggingFaceFW/fineweb-edu")
     parser.add_argument("--edu-config", type=str, default="sample-10BT")
     parser.add_argument("--code-dataset", type=str, default="nvidia/OpenCodeReasoning")
+    parser.add_argument("--code-config", type=str, default="split_0")
+    parser.add_argument("--code-split", type=str, default="split_0")
     parser.add_argument("--mix-weights", type=str, default="0.45,0.35,0.20", help="cosmo,edu,code_reasoning")
 
-    # Training budget & batching (defaults tuned for 24 GB RTX 4090 & 80 GB H100)
+    # Training budget & batching (defaults tuned for 24 GB RTX 4090 w/ --grad-ckpt & 80 GB A100/H100)
     parser.add_argument("--tokens", type=int, default=3_000_000_000, help="Total training tokens (3B=Fast POC, 10B=Full)")
     parser.add_argument("--seq-len", type=int, default=1024)
-    parser.add_argument("--batch-size", type=int, default=6, help="Per-GPU micro-batch (6 fits 4090 24GB safely; 24 fits H100 80GB)")
-    parser.add_argument("--grad-accum", type=int, default=20)
+    parser.add_argument("--batch-size", type=int, default=16, help="Per-GPU micro-batch (16 w/ --grad-ckpt fits 4090 24GB; 32 fits A100/H100)")
+    parser.add_argument("--grad-accum", type=int, default=8)
     parser.add_argument("--lr-muon", type=float, default=0.003)
     parser.add_argument("--lr-adamw", type=float, default=5e-4)
     parser.add_argument("--warmup-steps", type=int, default=500)
@@ -249,6 +255,7 @@ def main() -> None:
     parser.add_argument("--log-every", type=int, default=25)
     parser.add_argument("--resume", type=str, default=None, help="Path to checkpoint (e.g. .../latest.pt) to resume")
     parser.add_argument("--compile", action="store_true", help="Enable torch.compile")
+    parser.add_argument("--grad-ckpt", action="store_true", help="Enable per-tick gradient checkpointing (~2.5x lower VRAM for larger batches)")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
@@ -272,6 +279,8 @@ def main() -> None:
             edu_ds=args.edu_dataset,
             edu_cfg=args.edu_config or None,
             code_ds=args.code_dataset or None,
+            code_cfg=args.code_config or None,
+            code_split=args.code_split,
             vocab_size=8192,
             seed=args.seed,
         )
@@ -335,6 +344,8 @@ def main() -> None:
         edu_ds=args.edu_dataset,
         edu_cfg=args.edu_config or None,
         code_ds=args.code_dataset or None,
+        code_cfg=args.code_config or None,
+        code_split=args.code_split,
         weights=weights,
         seq_len=args.seq_len,
         batch_size=args.batch_size,
@@ -393,6 +404,7 @@ def main() -> None:
                     return_intermediate_logits=True,
                     use_tbptt=True,
                     causal_bank=True,
+                    grad_checkpoint=args.grad_ckpt,
                 )
                 loss_bd = compute_carousel_loss(
                     output=out,

@@ -197,14 +197,12 @@ def _attend_bank_and_local(
     bank_v: torch.Tensor | None = None,
     bank_mask: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Unified attention over content-addressable O(1) memory bank + RoPE local window.
+    """Unified O(N * (M + W)) attention over content-addressable O(1) memory bank + RoPE local window.
 
     Uses unrotated q_raw against bank_k (position-invariant content addressing so
     RoPE phase rotation never corrupts L1/L2/Scratchpad lookups as N grows) and
-    RoPE-rotated q_rot, k_rot for the causal local sliding window.
-
-    If `bank_mask` [B, 1, N, M] (bool, True = attend) is provided, enforces strict
-    causality so token i can only read L1/L2 slots committed strictly before i.
+    RoPE-rotated q_rot, k_rot over an unfolded causal local window of width W
+    (never materializing an O(N^2) attention matrix!).
     """
     bsz, n_heads, seq_len, d_head = q_raw.shape
     q_rot = apply_rope(q_raw, cos, sin)
@@ -221,19 +219,39 @@ def _attend_bank_and_local(
     bv = bank_v.view(bsz, bank_len, n_heads, d_head).transpose(1, 2)  # [B, H, M, d_h]
 
     scale = 1.0 / math.sqrt(d_head)
-    # Content-addressable logits to memory bank (no RoPE phase corruption)
-    bank_logits = torch.matmul(q_raw, bk.transpose(-2, -1)) * scale  # [B, H, N, M]
+    # 1. Content-addressable logits to O(1) memory bank: [B, H, N, M]
+    bank_logits = torch.matmul(q_raw, bk.transpose(-2, -1)) * scale
     if bank_mask is not None:
         bank_logits = bank_logits.masked_fill(~bank_mask, float("-inf"))
-    # Causal local-window logits (with RoPE relative position)
-    local_logits = torch.matmul(q_rot, k_rot.transpose(-2, -1)) * scale  # [B, H, N, N]
-    local_mask = _make_sliding_causal_mask(seq_len, local_window, bank_len=0, device=q_raw.device)
-    local_logits = local_logits.masked_fill(~local_mask, float("-inf"))
 
-    all_logits = torch.cat([bank_logits, local_logits], dim=-1)  # [B, H, N, M + N]
-    attn_w = F.softmax(all_logits.float(), dim=-1).to(v.dtype)
-    v_all = torch.cat([bv, v], dim=2)  # [B, H, M + N, d_h]
-    return torch.matmul(attn_w, v_all)
+    # 2. O(N * W) causal local sliding-window logits via zero-copy unfold (no [N, N] matrix!)
+    w = min(local_window, seq_len)
+    k_pad = F.pad(k_rot, (0, 0, w - 1, 0))  # [B, H, N + w - 1, d_h]
+    v_pad = F.pad(v, (0, 0, w - 1, 0))      # [B, H, N + w - 1, d_h]
+    # unfold -> [B, H, N, d_h, w] -> transpose to [B, H, N, w, d_h]
+    k_win = k_pad.unfold(2, w, 1).transpose(-2, -1)
+    v_win = v_pad.unfold(2, w, 1).transpose(-2, -1)
+
+    local_logits = torch.einsum("bhnd,bhnwd->bhnw", q_rot, k_win) * scale  # [B, H, N, w]
+
+    # Mask out left-padded positions for the first (w - 1) tokens
+    if w > 1:
+        pos = torch.arange(seq_len, device=q_raw.device).unsqueeze(1)  # [N, 1]
+        win_idx = torch.arange(w, device=q_raw.device).unsqueeze(0)    # [1, w]
+        # Offset in padded tensor is (pos + win_idx); valid iff >= (w - 1)
+        valid_win = (pos + win_idx) >= (w - 1)  # [N, w]
+        local_logits = local_logits.masked_fill(~valid_win.view(1, 1, seq_len, w), float("-inf"))
+
+    # 3. Unified softmax over [M bank slots ; w local tokens] -> [B, H, N, M + w]
+    all_logits = torch.cat([bank_logits, local_logits], dim=-1)
+    all_w = F.softmax(all_logits.float(), dim=-1).to(v.dtype)
+
+    w_bank = all_w[..., :bank_len]  # [B, H, N, M]
+    w_local = all_w[..., bank_len:] # [B, H, N, w]
+
+    out_bank = torch.matmul(w_bank, bv)  # [B, H, N, d_h]
+    out_local = torch.einsum("bhnw,bhnwd->bhnd", w_local, v_win)  # [B, H, N, d_h]
+    return out_bank + out_local
 
 
 class CyclicCoreBlock(nn.Module):

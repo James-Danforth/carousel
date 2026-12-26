@@ -231,6 +231,7 @@ class Carousel25M(nn.Module):
         use_tbptt: bool = True,
         memory_write_mask: torch.Tensor | None = None,
         causal_bank: bool = True,
+        grad_checkpoint: bool = False,
     ) -> CarouselOutput:
         """Full forward pass: Prelude -> T core ticks -> Coda readout.
 
@@ -267,17 +268,43 @@ class Carousel25M(nn.Module):
                 if mem_state is not None:
                     mem_state = mem_state.detach()
 
-            s, mem_state, a_logits, r_query = self.core.step(
-                s=s,
-                h_in=h_in,
-                tick=t,
-                rope=self.rope,
-                memory=self.memory,
-                mem_state=mem_state,
-                rag_bus=self.rag_bus,
-                bank_mask=bank_mask,
-                scratchpad_mask=memory_write_mask,
-            )
+            if grad_checkpoint and self.training and torch.is_grad_enabled():
+                # Checkpoint the 3 core blocks per tick to cut activation VRAM ~3x on long seq_len
+                bank_k, bank_v = (
+                    self.memory.read_bank(mem_state)
+                    if (self.memory is not None and mem_state is not None)
+                    else (mem_state.concat_bank() if mem_state is not None else (None, None))
+                )
+                def _run_core_blocks(s_in, h_anchor, bk, bv):
+                    s_cur = self.core.anchor_norm(s_in + self.core.anchor_alpha[t % self.config.t_max] * h_anchor)
+                    for blk in self.core.blocks:
+                        s_cur = blk(s_cur, tick=t % self.config.t_max, rope=self.rope, bank_k=bk, bank_v=bv, bank_mask=bank_mask)
+                    return s_cur
+
+                s = torch.utils.checkpoint.checkpoint(_run_core_blocks, s, h_in, bank_k, bank_v, use_reentrant=False)
+                if self.memory is not None and mem_state is not None and self.memory.scratchpad_slots > 0:
+                    new_sp = self.memory.update_scratchpad(mem_state.scratchpad, s, key_mask=memory_write_mask)
+                    mem_state = MemoryState(
+                        l1_k=mem_state.l1_k, l1_v=mem_state.l1_v, l1_u=mem_state.l1_u, l1_age=mem_state.l1_age,
+                        l2_k=mem_state.l2_k, l2_v=mem_state.l2_v, scratchpad=new_sp, write_ptr=mem_state.write_ptr,
+                    )
+                a_logits, r_query = (None, None)
+                if self.rag_bus is not None and mem_state is not None and mem_state.scratchpad.shape[1] > 0:
+                    a_logits, r_query = self.rag_bus(mem_state.scratchpad)
+                elif self.rag_bus is not None:
+                    a_logits, r_query = self.rag_bus(s)
+            else:
+                s, mem_state, a_logits, r_query = self.core.step(
+                    s=s,
+                    h_in=h_in,
+                    tick=t,
+                    rope=self.rope,
+                    memory=self.memory,
+                    mem_state=mem_state,
+                    rag_bus=self.rag_bus,
+                    bank_mask=bank_mask,
+                    scratchpad_mask=memory_write_mask,
+                )
             if a_logits is not None:
                 action_logits_list.append(a_logits)
             if r_query is not None:
