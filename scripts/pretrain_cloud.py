@@ -364,6 +364,8 @@ def main() -> None:
             edu_ds=args.edu_dataset,
             edu_cfg=args.edu_config or None,
             code_ds=args.code_dataset or None,
+            code_cfg=args.code_config or None,
+            code_split=args.code_split,
             weights=weights,
             seq_len=args.seq_len,
             batch_size=args.batch_size,
