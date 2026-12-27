@@ -117,7 +117,7 @@ def embed_and_store(
     if not docs:
         return 0
     embs = compute_embeddings(model, tokenizer, docs, device, dim=dim)
-    store.add_documents(docs, embs, domain=domain)
+    store.add_documents(docs, embs, domain=domain, reload=False)
     return len(docs)
 
 

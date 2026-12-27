@@ -104,6 +104,7 @@ class LocalRAGStore:
         docs: list[tuple[str, str, str]] | list[tuple[str, str, str, str]],
         embeddings: np.ndarray | torch.Tensor,
         domain: str = "general",
+        reload: bool = True,
     ) -> None:
         """Insert or replace (doc_id, title, content[, domain]) rows with normalized [N, d] embeddings."""
         if isinstance(embeddings, torch.Tensor):
@@ -129,7 +130,8 @@ class LocalRAGStore:
             rows,
         )
         self.conn.commit()
-        self._reload_index()
+        if reload:
+            self._reload_index()
 
     def _reload_index(self) -> None:
         cur = self.conn.execute("SELECT doc_id, title, content, embedding, domain FROM documents ORDER BY rowid")
