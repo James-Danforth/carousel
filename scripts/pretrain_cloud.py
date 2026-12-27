@@ -257,8 +257,8 @@ def main() -> None:
     parser.add_argument("--seq-len", type=int, default=1024)
     parser.add_argument("--batch-size", type=int, default=16, help="Per-GPU micro-batch (16 w/ --grad-ckpt fits 4090 24GB; 32 fits A100/H100)")
     parser.add_argument("--grad-accum", type=int, default=8)
-    parser.add_argument("--lr-muon", type=float, default=0.003)
-    parser.add_argument("--lr-adamw", type=float, default=5e-4)
+    parser.add_argument("--lr-muon", type=float, default=0.001)
+    parser.add_argument("--lr-adamw", type=float, default=3e-4)
     parser.add_argument("--warmup-steps", type=int, default=500)
 
     # Architecture & O(1) memory cache
@@ -335,14 +335,29 @@ def main() -> None:
     optimizer = build_hybrid_optimizer(model, lr_muon=args.lr_muon, lr_adamw=args.lr_adamw, weight_decay=0.01)
 
     start_step = 0
+    best_val_ce = float("inf")
     if args.resume:
         ckpt = torch.load(args.resume, map_location=device, weights_only=False)
         model.load_state_dict(ckpt["model_state_dict"])
         if "optimizer_state_dict" in ckpt:
             optimizer.load_state_dict(ckpt["optimizer_state_dict"])
+        # Always apply CLI --lr-muon / --lr-adamw overrides when resuming
+        if optimizer.muon_opt is not None:
+            for g in optimizer.muon_opt.param_groups:
+                g["initial_lr"] = args.lr_muon
+                g["lr"] = args.lr_muon
+        for g in optimizer.adamw_opt.param_groups:
+            g["initial_lr"] = args.lr_adamw
+            g["lr"] = args.lr_adamw
         start_step = int(ckpt.get("step", 0))
+        if "val_ce" in ckpt:
+            best_val_ce = float(ckpt["val_ce"])
         if is_main:
-            print(f"Resumed from {args.resume} at step {start_step}", flush=True)
+            print(
+                f"Resumed from {args.resume} at step {start_step} "
+                f"(lr_muon={args.lr_muon}, lr_adamw={args.lr_adamw})",
+                flush=True,
+            )
 
     if args.compile and hasattr(torch, "compile"):
         model = torch.compile(model)
@@ -390,7 +405,6 @@ def main() -> None:
     amp_dtype = torch.bfloat16 if (device.type == "cuda" and torch.cuda.is_bf16_supported()) else torch.float32
     use_amp = device.type == "cuda" and amp_dtype != torch.float32
     metrics_file = save_dir / "metrics.jsonl"
-    best_val_ce = float("inf")
     t0 = time.perf_counter()
     model.train()
 
@@ -440,11 +454,15 @@ def main() -> None:
             step_ent += loss_bd.slot_entropy / args.grad_accum
 
         if skipped:
+            if is_main:
+                print(f"[WARN] step {step:6d}/{total_steps} skipped (non-finite loss)", flush=True)
             optimizer.zero_grad(set_to_none=True)
             continue
 
         grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         if not torch.isfinite(grad_norm):
+            if is_main:
+                print(f"[WARN] step {step:6d}/{total_steps} skipped (non-finite grad_norm)", flush=True)
             optimizer.zero_grad(set_to_none=True)
             continue
         optimizer.step()
