@@ -203,3 +203,40 @@ def test_rag_domain_routing():
     tf_hits = store.search(query_text="How do I declare a Terraform resource?", top_k=1)
     assert len(tf_hits) == 1 and tf_hits[0].domain == "terraform"
     store.close()
+
+
+def test_grad_checkpoint_exact_gradient_parity() -> None:
+    """grad_checkpoint=True must produce identical gradients to grad_checkpoint=False across all ticks."""
+    torch.manual_seed(0)
+    cfg = CarouselConfig(
+        vocab_size=256,
+        d_model=64,
+        n_heads=2,
+        prelude_d_ff=128,
+        core_d_ff=128,
+        coda_d_ff=128,
+        l1_slots=16,
+        l2_slots=4,
+        scratchpad_slots=4,
+    )
+    model = Carousel25M(cfg)
+    with torch.no_grad():
+        for name, p in model.named_parameters():
+            if any(k in name for k in ("d1", "d2", "bridge_b", "anchor_alpha")):
+                p.normal_(0.0, 0.5)
+
+    x = torch.randint(1, 256, (2, 16))
+
+    model.zero_grad()
+    out_ref = model(x, num_ticks=4, use_tbptt=False, grad_checkpoint=False)
+    out_ref.logits.pow(2).mean().backward()
+    grads_ref = {n: p.grad.clone() for n, p in model.named_parameters() if p.grad is not None}
+
+    model.zero_grad()
+    out_ckpt = model(x, num_ticks=4, use_tbptt=False, grad_checkpoint=True)
+    out_ckpt.logits.pow(2).mean().backward()
+    grads_ckpt = {n: p.grad.clone() for n, p in model.named_parameters() if p.grad is not None}
+
+    assert set(grads_ref.keys()) == set(grads_ckpt.keys())
+    max_diff = max((grads_ref[n] - grads_ckpt[n]).abs().max().item() for n in grads_ref)
+    assert max_diff < 1e-5, f"grad_checkpoint gradient mismatch: max_diff={max_diff}"
