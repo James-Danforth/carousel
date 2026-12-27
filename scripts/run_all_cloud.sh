@@ -8,18 +8,26 @@ TOKENIZER="${1:-/workspace/checkpoints/carousel25m_stage1/tokenizer.json}"
 TOKENS="${2:-3000000000}"
 STAGE1_DIR="${3:-/workspace/checkpoints/carousel25m_stage1}"
 STAGE2_DIR="${4:-/workspace/checkpoints/carousel25m_stage2_sft}"
+RESUME_CKPT="${5:-}"
 
 TRAIN_TOK_FLAG=""
 if [ ! -f "$TOKENIZER" ]; then
     TRAIN_TOK_FLAG="--train-tokenizer"
 fi
 
+RESUME_FLAG=""
+if [ -n "$RESUME_CKPT" ]; then
+    RESUME_FLAG="--resume ${RESUME_CKPT}"
+fi
+
 echo "=== [1/2] Starting Stage 1 Pretraining (${TOKENS} tokens) -> ${STAGE1_DIR} ==="
 python scripts/pretrain_cloud.py \
     ${TRAIN_TOK_FLAG} \
+    ${RESUME_FLAG} \
     --tokenizer "${TOKENIZER}" \
     --d-model 512 --l1-slots 512 --l2-slots 64 --scratchpad-slots 32 \
     --eviction learned \
+    --lr-muon 0.001 --lr-adamw 3e-4 \
     --tokens "${TOKENS}" \
     --seq-len 1024 --batch-size 16 --grad-accum 8 --grad-ckpt \
     --save-dir "${STAGE1_DIR}"
