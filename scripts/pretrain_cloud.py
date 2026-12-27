@@ -219,6 +219,17 @@ def stream_three_way_batches(
 
 
 @torch.no_grad()
+def _clamp_bridge_norms_(model: torch.nn.Module, max_a_norm: float = 4.5, max_b_norm: float = 2.5) -> None:
+    """Cap per-tick Frobenius norm of cyclic LoRA bridges B_t(A_t x) to prevent positive-feedback explosion."""
+    for name, p in model.named_parameters():
+        if p.ndim == 3 and ("bridge_b" in name or "bridge_a" in name or "shared_a" in name):
+            cap = max_b_norm if "bridge_b" in name else max_a_norm
+            norms = p.float().flatten(1).norm(dim=1).clamp(min=1e-8)
+            scale = (cap / norms).clamp(max=1.0).view(-1, 1, 1).to(p.dtype)
+            p.mul_(scale)
+
+
+@torch.no_grad()
 def run_validation(
     model: torch.nn.Module,
     val_batches: list[tuple[torch.Tensor, torch.Tensor]],
@@ -257,9 +268,9 @@ def main() -> None:
     parser.add_argument("--seq-len", type=int, default=1024)
     parser.add_argument("--batch-size", type=int, default=16, help="Per-GPU micro-batch (16 w/ --grad-ckpt fits 4090 24GB; 32 fits A100/H100)")
     parser.add_argument("--grad-accum", type=int, default=8)
-    parser.add_argument("--lr-muon", type=float, default=0.0003)
+    parser.add_argument("--lr-muon", type=float, default=0.0005)
     parser.add_argument("--lr-adamw", type=float, default=1.5e-4)
-    parser.add_argument("--weight-decay", type=float, default=0.05, help="Weight decay on Muon 2D matrices to cap Q/K logit growth")
+    parser.add_argument("--weight-decay", type=float, default=0.1, help="Weight decay on 2D matrices & cyclic bridges")
     parser.add_argument("--warmup-steps", type=int, default=500)
 
     # Architecture & O(1) memory cache
@@ -351,6 +362,8 @@ def main() -> None:
         for g in optimizer.adamw_opt.param_groups:
             g["initial_lr"] = args.lr_adamw
             g["lr"] = args.lr_adamw
+            if g.get("weight_decay", 0.0) > 0.0:
+                g["weight_decay"] = args.weight_decay
         start_step = int(ckpt.get("step", 0))
         if "val_ce" in ckpt:
             best_val_ce = float(ckpt["val_ce"])
@@ -468,6 +481,7 @@ def main() -> None:
             optimizer.zero_grad(set_to_none=True)
             continue
         optimizer.step()
+        _clamp_bridge_norms_(model, max_a_norm=4.5, max_b_norm=2.5)
 
         if is_main and (step % args.log_every == 0 or step == start_step + 1):
             elapsed = time.perf_counter() - t0
