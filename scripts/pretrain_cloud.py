@@ -257,8 +257,9 @@ def main() -> None:
     parser.add_argument("--seq-len", type=int, default=1024)
     parser.add_argument("--batch-size", type=int, default=16, help="Per-GPU micro-batch (16 w/ --grad-ckpt fits 4090 24GB; 32 fits A100/H100)")
     parser.add_argument("--grad-accum", type=int, default=8)
-    parser.add_argument("--lr-muon", type=float, default=0.001)
-    parser.add_argument("--lr-adamw", type=float, default=3e-4)
+    parser.add_argument("--lr-muon", type=float, default=0.0003)
+    parser.add_argument("--lr-adamw", type=float, default=1.5e-4)
+    parser.add_argument("--weight-decay", type=float, default=0.05, help="Weight decay on Muon 2D matrices to cap Q/K logit growth")
     parser.add_argument("--warmup-steps", type=int, default=500)
 
     # Architecture & O(1) memory cache
@@ -332,7 +333,7 @@ def main() -> None:
             flush=True,
         )
 
-    optimizer = build_hybrid_optimizer(model, lr_muon=args.lr_muon, lr_adamw=args.lr_adamw, weight_decay=0.01)
+    optimizer = build_hybrid_optimizer(model, lr_muon=args.lr_muon, lr_adamw=args.lr_adamw, weight_decay=args.weight_decay)
 
     start_step = 0
     best_val_ce = float("inf")
@@ -341,11 +342,12 @@ def main() -> None:
         model.load_state_dict(ckpt["model_state_dict"])
         if "optimizer_state_dict" in ckpt:
             optimizer.load_state_dict(ckpt["optimizer_state_dict"])
-        # Always apply CLI --lr-muon / --lr-adamw overrides when resuming
+        # Always apply CLI --lr-muon / --lr-adamw / --weight-decay overrides when resuming
         if optimizer.muon_opt is not None:
             for g in optimizer.muon_opt.param_groups:
                 g["initial_lr"] = args.lr_muon
                 g["lr"] = args.lr_muon
+                g["weight_decay"] = args.weight_decay
         for g in optimizer.adamw_opt.param_groups:
             g["initial_lr"] = args.lr_adamw
             g["lr"] = args.lr_adamw
@@ -355,7 +357,7 @@ def main() -> None:
         if is_main:
             print(
                 f"Resumed from {args.resume} at step {start_step} "
-                f"(lr_muon={args.lr_muon}, lr_adamw={args.lr_adamw})",
+                f"(lr_muon={args.lr_muon}, lr_adamw={args.lr_adamw}, wd={args.weight_decay})",
                 flush=True,
             )
 
