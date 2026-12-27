@@ -303,7 +303,10 @@ def eval_hotpotqa_rag(ev: Any, max_items: int = 50) -> dict[str, float]:
         store.close()
 
         ctx = " ".join(f"{h.title}: {h.content[:350]}" for h in hits)
-        prompt = f"Context: {ctx}\nQ: {q} <ans> "
+        if isinstance(ev, CarouselEvaluator):
+            prompt = f"<rag_start> {ctx} <rag_end> Q: {q} <ans> "
+        else:
+            prompt = f"Context: {ctx}\nQ: {q}\nAnswer:"
         pred = ev.generate(prompt, max_new_tokens=24)
         f1_sum += _token_f1(pred, ans)
         if _normalize_ans(ans) and _normalize_ans(ans) in _normalize_ans(pred):
@@ -327,7 +330,7 @@ def eval_squad_v2_rag_calibration(ev: CarouselEvaluator, max_items: int = 100) -
             continue
         if (not has_ans) and unans_cnt >= half:
             continue
-        prompt = f"Context: {row['context'][:800]}\nQ: {row['question']} <ans> "
+        prompt = f"<rag_start> {row['context'][:800]} <rag_end> Q: {row['question']} <ans> "
         pred_action = ev.predict_rag_action(prompt)
         should_fetch = not has_ans
         did_fetch = pred_action == ACTION_FETCH_RAG
@@ -403,6 +406,9 @@ def main() -> None:
     car_res["squad_v2_rag_cal"] = eval_squad_v2_rag_calibration(car, max_items=args.squad_items)
 
     report["models"][car.name] = car_res
+    del car
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
 
     # 2. Optional HuggingFace baselines
     for hf_id in args.hf_baselines:
@@ -414,6 +420,9 @@ def main() -> None:
         hf_res["boolq"] = eval_boolq(hf, max_items=args.boolq_items)
         hf_res["hotpotqa_rag"] = eval_hotpotqa_rag(hf, max_items=args.hotpot_items)
         report["models"][hf_id] = hf_res
+        del hf
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
 
     report["elapsed_sec"] = round(time.perf_counter() - t0, 1)
     out_path = Path(args.out)

@@ -53,8 +53,19 @@ def detect_domains(query_text: str, available_domains: set[str] | None = None) -
     return matched
 
 
+_STOPWORDS: set[str] = {
+    "a", "an", "the", "and", "or", "but", "in", "on", "at", "to", "for", "of", "with", "by",
+    "from", "as", "is", "are", "was", "were", "be", "been", "being", "have", "has", "had",
+    "do", "does", "did", "will", "would", "could", "should", "may", "might", "can", "i",
+    "me", "my", "you", "your", "we", "our", "it", "its", "this", "that", "these", "those",
+    "how", "what", "when", "where", "why", "who", "which", "hi", "hello", "hey", "please",
+    "thanks", "thank", "help", "write", "give", "show", "make", "tell", "explain", "example",
+    "code", "script", "use", "using",
+}
+
+
 def _tokenize_bm25(text: str) -> list[str]:
-    return [m.group(0).lower() for m in _WORD_RE.finditer(text)]
+    return [tok for m in _WORD_RE.finditer(text) if (tok := m.group(0).lower()) not in _STOPWORDS and len(tok) > 1]
 
 
 class LocalRAGStore:
@@ -159,7 +170,13 @@ class LocalRAGStore:
                 self._bm25_df[term] += 1
 
         self._available_domains = set(self._domains)
-        self._embeddings = np.stack(embs, axis=0) if embs else None
+        if embs:
+            mat = np.stack(embs, axis=0)
+            self.dim = int(mat.shape[1])
+            norms = np.linalg.norm(mat, axis=1, keepdims=True)
+            self._embeddings = mat / np.maximum(norms, 1e-8)
+        else:
+            self._embeddings = None
         self._avg_dl = total_len / max(len(rows), 1)
 
     def _bm25_scores(self, query_text: str, k1: float = 1.5, b: float = 0.75) -> np.ndarray:
@@ -192,11 +209,12 @@ class LocalRAGStore:
         query_vec: torch.Tensor | np.ndarray | None = None,
         query_text: str | None = None,
         top_k: int = 3,
-        alpha_dense: float = 0.7,
+        alpha_dense: float = 0.75,
         domains: list[str] | str | None = None,
         auto_route: bool = True,
+        min_score: float = 0.0,
     ) -> list[RetrievedDoc]:
-        """Hybrid dense cosine + BM25 search with optional explicit or automatic domain routing."""
+        """Hybrid semantic cosine + BM25 search with automatic domain routing and relevance floor."""
         n_docs = len(self._doc_ids)
         if n_docs == 0:
             return []
@@ -216,7 +234,8 @@ class LocalRAGStore:
                     active_domains.add("workspace")
 
         dense_scores = np.zeros(n_docs, dtype=np.float32)
-        if query_vec is not None and self._embeddings is not None:
+        has_dense = query_vec is not None and self._embeddings is not None
+        if has_dense:
             if isinstance(query_vec, torch.Tensor):
                 q = query_vec.detach().cpu().float().numpy().reshape(-1)
             else:
@@ -224,9 +243,11 @@ class LocalRAGStore:
             q = q / max(float(np.linalg.norm(q)), 1e-8)
             dense_scores = self._embeddings @ q
 
-        if query_text:
+        if query_text and has_dense:
             bm25 = self._bm25_scores(query_text)
             final_scores = alpha_dense * dense_scores + (1.0 - alpha_dense) * bm25
+        elif query_text:
+            final_scores = self._bm25_scores(query_text)
         else:
             final_scores = dense_scores
 
@@ -253,4 +274,5 @@ class LocalRAGStore:
                 domain=self._domains[i],
             )
             for i in top_idx
+            if float(final_scores[i]) >= min_score
         ]
