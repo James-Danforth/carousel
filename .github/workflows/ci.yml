@@ -36,6 +36,7 @@ jobs:
           carousel serve --help > /dev/null
           carousel chat --help > /dev/null
           carousel index --help > /dev/null
+          carousel benchmark --help > /dev/null
 
   terraform-validate:
     runs-on: ubuntu-latest
