@@ -138,6 +138,17 @@ def stream_sft_examples(
         yield item
 
 
+@torch.no_grad()
+def _clamp_bridge_norms_(model: torch.nn.Module, max_a_norm: float = 4.5, max_b_norm: float = 2.5) -> None:
+    """Cap per-tick Frobenius norm of cyclic LoRA bridges B_t(A_t x) to prevent explosion."""
+    for name, p in model.named_parameters():
+        if p.ndim == 3 and ("bridge_b" in name or "bridge_a" in name or "shared_a" in name):
+            cap = max_b_norm if "bridge_b" in name else max_a_norm
+            norms = p.float().flatten(1).norm(dim=1).clamp(min=1e-8)
+            scale = (cap / norms).clamp(max=1.0).view(-1, 1, 1).to(p.dtype)
+            p.mul_(scale)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Stage 2 Cloud SFT for Carousel-25M (RAG + Chat + Doc-to-Code)")
     parser.add_argument("--init-from", type=str, required=True, help="Stage 1 pretrained checkpoint (.pt)")
@@ -146,8 +157,9 @@ def main() -> None:
     parser.add_argument("--seq-len", type=int, default=1024)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--grad-accum", type=int, default=4)
-    parser.add_argument("--lr-muon", type=float, default=1e-3)
-    parser.add_argument("--lr-adamw", type=float, default=1.5e-4)
+    parser.add_argument("--lr-muon", type=float, default=3e-4)
+    parser.add_argument("--lr-adamw", type=float, default=1e-4)
+    parser.add_argument("--weight-decay", type=float, default=0.1)
     parser.add_argument("--save-dir", type=str, default="checkpoints/carousel25m_stage2_sft")
     parser.add_argument("--save-every", type=int, default=1000)
     parser.add_argument("--log-every", type=int, default=50)
@@ -165,7 +177,7 @@ def main() -> None:
     model.load_state_dict(ckpt["model_state_dict"])
     print(f"Loaded Stage 1 checkpoint {args.init_from} ({model.parameter_breakdown()['total']/1e6:.2f}M params)", flush=True)
 
-    optimizer = build_hybrid_optimizer(model, lr_muon=args.lr_muon, lr_adamw=args.lr_adamw, weight_decay=0.01)
+    optimizer = build_hybrid_optimizer(model, lr_muon=args.lr_muon, lr_adamw=args.lr_adamw, weight_decay=args.weight_decay)
     stream = stream_sft_examples(tok, seq_len=args.seq_len, seed=args.seed)
 
     save_dir = Path(args.save_dir)
@@ -233,13 +245,16 @@ def main() -> None:
             step_rag += loss_bd.rag_aux / args.grad_accum
 
         if skipped:
+            print(f"[WARN] [Stage2-SFT] step {step:5d}/{args.steps} skipped (non-finite loss)", flush=True)
             optimizer.zero_grad(set_to_none=True)
             continue
         grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         if not torch.isfinite(grad_norm):
+            print(f"[WARN] [Stage2-SFT] step {step:5d}/{args.steps} skipped (non-finite grad_norm)", flush=True)
             optimizer.zero_grad(set_to_none=True)
             continue
         optimizer.step()
+        _clamp_bridge_norms_(model, max_a_norm=4.5, max_b_norm=2.5)
 
         if step % args.log_every == 0 or step == 1:
             elapsed = time.perf_counter() - t0
