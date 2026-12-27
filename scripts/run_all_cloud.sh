@@ -27,7 +27,7 @@ python scripts/pretrain_cloud.py \
     --tokenizer "${TOKENIZER}" \
     --d-model 512 --l1-slots 512 --l2-slots 64 --scratchpad-slots 32 \
     --eviction learned \
-    --lr-muon 0.001 --lr-adamw 3e-4 \
+    --lr-muon 0.0003 --lr-adamw 1.5e-4 --weight-decay 0.05 \
     --tokens "${TOKENS}" \
     --seq-len 1024 --batch-size 16 --grad-accum 8 --grad-ckpt \
     --save-dir "${STAGE1_DIR}"
