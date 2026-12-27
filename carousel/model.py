@@ -275,10 +275,12 @@ class Carousel25M(nn.Module):
                     if (self.memory is not None and mem_state is not None)
                     else (mem_state.concat_bank() if mem_state is not None else (None, None))
                 )
-                def _run_core_blocks(s_in, h_anchor, bk, bv):
-                    s_cur = self.core.anchor_norm(s_in + self.core.anchor_alpha[t % self.config.t_max] * h_anchor)
+                tick_idx = t % self.config.t_max
+
+                def _run_core_blocks(s_in, h_anchor, bk, bv, _tick=tick_idx):
+                    s_cur = self.core.anchor_norm(s_in + self.core.anchor_alpha[_tick] * h_anchor)
                     for blk in self.core.blocks:
-                        s_cur = blk(s_cur, tick=t % self.config.t_max, rope=self.rope, bank_k=bk, bank_v=bv, bank_mask=bank_mask)
+                        s_cur = blk(s_cur, tick=_tick, rope=self.rope, bank_k=bk, bank_v=bv, bank_mask=bank_mask)
                     return s_cur
 
                 s = torch.utils.checkpoint.checkpoint(_run_core_blocks, s, h_in, bank_k, bank_v, use_reentrant=False)
