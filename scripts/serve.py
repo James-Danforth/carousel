@@ -66,17 +66,18 @@ class CarouselEngine:
         self.use_amp = self.device.type == "cuda" and self.amp_dtype != torch.float32
 
     @torch.no_grad()
-    def index_documents(self, docs: list[tuple[str, str, str]]) -> int:
-        """Embed and store (doc_id, title, content) rows in LocalRAGStore."""
+    def index_documents(self, docs: list[tuple[str, str, str]] | list[tuple[str, str, str, str]], domain: str = "general") -> int:
+        """Embed and store (doc_id, title, content[, domain]) rows in LocalRAGStore."""
         embs = []
         with self._lock:
-            for _, title, content in docs:
+            for doc in docs:
+                title, content = doc[1], doc[2]
                 ids = torch.tensor([self.tokenizer.encode(f"{title}: {content}", add_bos=True)[:512]], device=self.device)
                 with torch.amp.autocast(device_type=self.device.type, dtype=self.amp_dtype, enabled=self.use_amp):
                     h, _, _ = self.model.encode_prelude(ids)
                 embs.append(h.mean(dim=1).squeeze(0).float().cpu())
             if embs:
-                self.rag_store.add_documents(docs, torch.stack(embs, dim=0))
+                self.rag_store.add_documents(docs, torch.stack(embs, dim=0), domain=domain)
         return len(embs)
 
     @torch.no_grad()
@@ -88,20 +89,23 @@ class CarouselEngine:
         num_ticks: int | None = None,
         use_rag: bool = True,
         rag_top_k: int = 2,
+        domain: str | list[str] | None = None,
     ) -> dict:
         t0 = time.perf_counter()
         ticks = num_ticks or self.default_ticks
         retrieved_titles: list[str] = []
 
         with self._lock:
-            # Optional automatic RAG lookup from LocalRAGStore
+            # Optional automatic RAG lookup from LocalRAGStore (with automatic domain routing)
             ctx_prefix = ""
             if use_rag and len(self.rag_store._doc_ids) > 0:
                 q_ids = torch.tensor([self.tokenizer.encode(f"Q: {user_prompt} <ans> ", add_bos=True)], device=self.device)
                 with torch.amp.autocast(device_type=self.device.type, dtype=self.amp_dtype, enabled=self.use_amp):
                     probe = self.model(q_ids, num_ticks=2, use_tbptt=False, causal_bank=True)
                 q_vec = probe.rag_queries[-1][0] if probe.rag_queries else None
-                hits = self.rag_store.search(query_vec=q_vec, query_text=user_prompt, top_k=rag_top_k, alpha_dense=0.3)
+                hits = self.rag_store.search(
+                    query_vec=q_vec, query_text=user_prompt, top_k=rag_top_k, alpha_dense=0.3, domains=domain, auto_route=True
+                )
                 if hits:
                     retrieved_titles = [h.title for h in hits]
                     ctx_prefix = "<rag_start> " + " ".join(h.content for h in hits) + " <rag_end> "
@@ -173,6 +177,7 @@ def make_handler(engine: CarouselEngine):
                     temperature=float(body.get("temperature", 0.0)),
                     num_ticks=body.get("ticks"),
                     use_rag=bool(body.get("use_rag", True)),
+                    domain=body.get("domain"),
                 )
                 self._send_json(
                     200,
@@ -206,6 +211,7 @@ def make_handler(engine: CarouselEngine):
                     temperature=float(body.get("temperature", 0.0)),
                     num_ticks=body.get("ticks"),
                     use_rag=bool(body.get("use_rag", True)),
+                    domain=body.get("domain"),
                 )
                 self._send_json(
                     200,
@@ -218,7 +224,10 @@ def make_handler(engine: CarouselEngine):
                     },
                 )
             elif self.path == "/rag/index":
-                docs = [(d["id"], d.get("title", d["id"]), d["content"]) for d in body.get("documents", [])]
+                docs = [
+                    (d["id"], d.get("title", d["id"]), d["content"], d.get("domain", body.get("domain", "general")))
+                    for d in body.get("documents", [])
+                ]
                 n = engine.index_documents(docs)
                 self._send_json(200, {"indexed": n})
             else:
