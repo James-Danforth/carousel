@@ -229,9 +229,10 @@ class LocalRAGStore:
             detected = detect_domains(query_text, self._available_domains)
             if detected:
                 active_domains = set(detected)
-                # Always keep the active repo (`workspace`) eligible alongside language docs
-                if "workspace" in self._available_domains:
-                    active_domains.add("workspace")
+                # Always keep the active repo (`workspace`) and `cookbook` recipes eligible alongside language docs
+                for always_on in ("workspace", "cookbook"):
+                    if always_on in self._available_domains:
+                        active_domains.add(always_on)
 
         dense_scores = np.zeros(n_docs, dtype=np.float32)
         has_dense = query_vec is not None and self._embeddings is not None

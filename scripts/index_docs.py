@@ -192,6 +192,7 @@ def main() -> None:
     parser.add_argument("--folder", type=str, default=None, help="Local folder of code/docs to index")
     parser.add_argument("--devdocs", type=str, default=None, help="Official DevDocs.io slug (e.g. 'python~3.13', 'terraform', 'bash')")
     parser.add_argument("--devdocs-preset", choices=["stack"], default=None, help="Index curated multi-language coding stack from DevDocs.io")
+    parser.add_argument("--cookbook", type=int, default=0, help="Index N coding Q&A cookbook recipes (Python-18K + CodeAlpaca-20K) into domain='cookbook' using --embedder")
     parser.add_argument("--hf-dataset", type=str, default=None, help="HuggingFace dataset (ungated)")
     parser.add_argument("--filter", type=str, default=None, help="Optional case-insensitive substring filter on title/url")
     parser.add_argument("--domain", type=str, default="general", help="Domain tag stored in SQLite (e.g. python, bash, terraform, yaml_iac, docker, sql, rust, gcp, runpod, json, workspace)")
@@ -206,8 +207,8 @@ def main() -> None:
     parser.add_argument("--out-db", type=str, default="artifacts/coding_rag.db")
     args = parser.parse_args()
 
-    if not any([args.folder, args.devdocs, args.devdocs_preset, args.hf_dataset, args.reembed]):
-        parser.error("Provide --devdocs, --devdocs-preset, --folder, --hf-dataset, or --reembed")
+    if not any([args.folder, args.devdocs, args.devdocs_preset, args.cookbook, args.hf_dataset, args.reembed]):
+        parser.error("Provide --devdocs, --devdocs-preset, --cookbook, --folder, --hf-dataset, or --reembed")
 
     device = get_device()
     model: Carousel25M | None = None
@@ -222,6 +223,49 @@ def main() -> None:
         n = reembed_database(store, embedder)
         store.close()
         print(f"DONE: Re-embedded {n:,} chunks with {args.embedder} (dim={embedder.dim}) in {args.out_db}")
+        return
+
+    if args.cookbook > 0:
+        from datasets import load_dataset
+
+        embedder = SemanticEmbedder(args.embedder, device=device)
+        store.dim = embedder.dim
+        half = max(1, args.cookbook // 2)
+        sources = [
+            ("py18k", "iamtarun/python_code_instructions_18k_alpaca", half),
+            ("codealpaca", "sahil2801/CodeAlpaca-20k", args.cookbook - half),
+        ]
+        added = 0
+        for tag, ds_name, limit in sources:
+            print(f"[Cookbook] Streaming {limit:,} recipes from {ds_name} -> domain='cookbook'...", flush=True)
+            ds = load_dataset(ds_name, split="train", streaming=True)
+            docs_buf: list[tuple[str, str, str]] = []
+            seen = 0
+            for idx, row in enumerate(ds):
+                inst = (row.get("instruction") or "").strip()
+                inp = (row.get("input") or "").strip()
+                out = (row.get("output") or "").strip()
+                if not inst or not out or len(out) > 1600:
+                    continue
+                q_str = f"{inst} ({inp})" if inp else inst
+                content = f"Task: {q_str}\nSolution:\n{out}"
+                docs_buf.append((f"cookbook:{tag}:{idx}", f"cookbook:{tag}:{inst[:60]}", content))
+                seen += 1
+                if len(docs_buf) >= 256:
+                    embs = embedder.encode([f"{t}\n{c}" for _, t, c in docs_buf], batch_size=128, is_query=False)
+                    store.add_documents(docs_buf, embs, domain="cookbook", reload=False)
+                    added += len(docs_buf)
+                    docs_buf.clear()
+                    if added % 1024 == 0:
+                        print(f"[Cookbook] Indexed {added:,}/{args.cookbook:,} recipes...", flush=True)
+                if seen >= limit:
+                    break
+            if docs_buf:
+                embs = embedder.encode([f"{t}\n{c}" for _, t, c in docs_buf], batch_size=128, is_query=False)
+                store.add_documents(docs_buf, embs, domain="cookbook", reload=False)
+                added += len(docs_buf)
+        store.close()
+        print(f"DONE: Indexed {added:,} coding cookbook recipes into {args.out_db}")
         return
 
     if not args.bm25_only:
