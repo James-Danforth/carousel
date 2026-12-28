@@ -249,6 +249,40 @@ def _encode_qa(tokenizer: ByteFallbackBPETokenizer, prompt: str, answer: str, se
     return {"input_ids": x, "targets": y}
 
 
+_GREETING_PAIRS: list[tuple[str, str]] = [
+    ("hi", "Hello! How can I help you with your code or infrastructure today?"),
+    ("hello", "Hi there! What are you working on today?"),
+    ("hey", "Hey! Let me know what coding or DevOps task you need help with."),
+    ("how are you?", "I'm doing great and ready to help! What can I assist you with?"),
+    ("who are you?", "I'm Carousel-25M, a compact cyclic-memory coding assistant backed by local documentation RAG."),
+    ("what can you do?", "I can help with Python, Bash, Terraform, Ansible/CloudFormation/CI YAML, Docker, SQL, Rust, and jq using your local documentation."),
+    ("thanks", "You're welcome! Let me know if you need anything else."),
+    ("thank you", "Happy to help! Feel free to ask another question anytime."),
+]
+
+
+def _load_english_chat_replay(limit: int = 1000) -> list[tuple[str, str]]:
+    """Stream clean plain-English conversational pairs from UltraChat to prevent catastrophic forgetting."""
+    from datasets import load_dataset
+
+    out: list[tuple[str, str]] = list(_GREETING_PAIRS) * 8
+    try:
+        ds = load_dataset("HuggingFaceH4/ultrachat_200k", split="train_sft", streaming=True)
+        for row in ds:
+            msgs = row.get("messages") or []
+            if len(msgs) < 2:
+                continue
+            u = (msgs[0].get("content") or "").strip()[:500]
+            a = (msgs[1].get("content") or "").strip()[:900]
+            if u and a:
+                out.append((u, a))
+            if len(out) >= limit:
+                break
+    except Exception as exc:
+        print(f"[WARN] Could not load UltraChat replay ({exc}); using built-in greetings only.", flush=True)
+    return out
+
+
 def train_student_sft(
     pairs: list[dict[str, str]],
     init_from: str,
@@ -283,17 +317,24 @@ def train_student_sft(
 
     amp_dtype = torch.bfloat16 if (device.type == "cuda" and torch.cuda.is_bf16_supported()) else torch.float32
     use_amp = device.type == "cuda" and amp_dtype != torch.float32
+    chat_replay = _load_english_chat_replay(limit=1000)
+    print(f"[Phase 2] Loaded {len(chat_replay):,} plain-English & greeting replay pairs", flush=True)
     t0 = time.perf_counter()
     model.train()
 
     def sample_item() -> dict[str, torch.Tensor]:
         r = rng.random()
         rec = rng.choice(pairs)
-        if r < 0.80:
+        if r < 0.65:
             # Grounded multi-language doc-to-code adaptation (exact chat.py prompt format)
             ctx = f"{rec['title']}: {rec['doc'][:450]}"
             prompt = f"Q: Using the following documentation:\n{ctx}\n\nAnswer this question: {rec['question']} <ans> "
             ans = rec["answer"]
+        elif r < 0.80:
+            # Plain English conversation & greetings replay (prevents catastrophic forgetting like "hi" -> "a = [1, 2, 3]")
+            u_msg, a_msg = rng.choice(chat_replay)
+            prompt = f"Q: {u_msg} <ans> "
+            ans = a_msg
         elif r < 0.92:
             # Direct standalone coding Q&A
             prompt = f"Q: {rec['question']} <ans> "
