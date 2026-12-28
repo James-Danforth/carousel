@@ -5,6 +5,12 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 artifacts/*.pt
+artifacts/*.db
+artifacts/*.tar.gz
+artifacts/*.jsonl
+artifacts/*.tfstate
+artifacts/*.tfstate.*
+artifacts/tokenizer*.json
 checkpoints/
 
 # Terraform secrets & state (NEVER commit!)

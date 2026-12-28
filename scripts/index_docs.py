@@ -192,6 +192,7 @@ def main() -> None:
     parser.add_argument("--folder", type=str, default=None, help="Local folder of code/docs to index")
     parser.add_argument("--devdocs", type=str, default=None, help="Official DevDocs.io slug (e.g. 'python~3.13', 'terraform', 'bash')")
     parser.add_argument("--devdocs-preset", choices=["stack"], default=None, help="Index curated multi-language coding stack from DevDocs.io")
+    parser.add_argument("--tldr-linux", action="store_true", help="Index tldr-pages Linux & common CLI coreutils (mv, rev, grep, find, aws, etc.) into domain='bash'")
     parser.add_argument("--cookbook", type=int, default=0, help="Index N coding Q&A cookbook recipes (Python-18K + CodeAlpaca-20K) into domain='cookbook' using --embedder")
     parser.add_argument("--hf-dataset", type=str, default=None, help="HuggingFace dataset (ungated)")
     parser.add_argument("--filter", type=str, default=None, help="Optional case-insensitive substring filter on title/url")
@@ -207,8 +208,8 @@ def main() -> None:
     parser.add_argument("--out-db", type=str, default="artifacts/coding_rag.db")
     args = parser.parse_args()
 
-    if not any([args.folder, args.devdocs, args.devdocs_preset, args.cookbook, args.hf_dataset, args.reembed]):
-        parser.error("Provide --devdocs, --devdocs-preset, --cookbook, --folder, --hf-dataset, or --reembed")
+    if not any([args.folder, args.devdocs, args.devdocs_preset, args.tldr_linux, args.cookbook, args.hf_dataset, args.reembed]):
+        parser.error("Provide --devdocs, --devdocs-preset, --tldr-linux, --cookbook, --folder, --hf-dataset, or --reembed")
 
     device = get_device()
     model: Carousel25M | None = None
@@ -223,6 +224,32 @@ def main() -> None:
         n = reembed_database(store, embedder)
         store.close()
         print(f"DONE: Re-embedded {n:,} chunks with {args.embedder} (dim={embedder.dim}) in {args.out_db}")
+        return
+
+    if args.tldr_linux:
+        import io
+        import zipfile
+
+        url = "https://github.com/tldr-pages/tldr/archive/refs/heads/main.zip"
+        print(f"[tldr] Downloading {url} (Linux + common coreutils)...", flush=True)
+        req = urllib.request.Request(url, headers={"User-Agent": "carousel-indexer/0.1"})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            zf = zipfile.ZipFile(io.BytesIO(resp.read()))
+        tldr_docs: list[tuple[str, str, str]] = []
+        for name in zf.namelist():
+            if (name.startswith("tldr-main/pages/common/") or name.startswith("tldr-main/pages/linux/")) and name.endswith(".md"):
+                cmd = name.rsplit("/", 1)[-1][:-3]
+                txt = zf.read(name).decode("utf-8", errors="ignore").strip()
+                if len(txt) >= 40:
+                    tldr_docs.append((f"tldr:{cmd}", f"linux:{cmd}", txt[:1200]))
+        embedder = SemanticEmbedder(args.embedder, device=device)
+        store.dim = embedder.dim
+        for start in range(0, len(tldr_docs), 256):
+            chunk = tldr_docs[start : start + 256]
+            embs = embedder.encode([f"{t}\n{c}" for _, t, c in chunk], batch_size=128, is_query=False)
+            store.add_documents(chunk, embs, domain="bash", reload=False)
+        store.close()
+        print(f"DONE: Indexed {len(tldr_docs):,} tldr Linux/CLI pages into {args.out_db}")
         return
 
     if args.cookbook > 0:
