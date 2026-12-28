@@ -62,7 +62,7 @@ def generate(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Query a trained Carousel-25M checkpoint")
-    parser.add_argument("--checkpoint", type=str, default="artifacts/carousel25m_stage2_sft.pt")
+    parser.add_argument("--checkpoint", type=str, default="artifacts/carousel25m_stage3_code_sft.pt")
     parser.add_argument("--tokenizer", type=str, default="artifacts/tokenizer_8k.json")
     parser.add_argument("--rag-db", type=str, default=None, help="Optional SQLite LocalRAGStore path (e.g. artifacts/coding_rag.db)")
     parser.add_argument("--top-k", type=int, default=2, help="Number of RAG chunks to retrieve per query")
@@ -97,7 +97,7 @@ def main() -> None:
         if rag_store is not None:
             if embedder is not None:
                 q_vec = embedder.encode([user_text], is_query=True)[0]
-                hits = rag_store.search(query_vec=q_vec, query_text=user_text, top_k=args.top_k, alpha_dense=0.75, min_score=0.68)
+                hits = rag_store.search(query_vec=q_vec, query_text=user_text, top_k=args.top_k, alpha_dense=0.90, min_score=0.65)
             else:
                 ids = torch.tensor([tok.encode(user_text, add_bos=True)[:256]], device=device)
                 h, _, _ = model.encode_prelude(ids)
@@ -110,8 +110,17 @@ def main() -> None:
             return f"Q: Using the following documentation:\n{ctx}\n\nAnswer this question: {user_text} <ans> "
         return f"Q: {user_text} <ans> "
 
+    def answer(user_text: str) -> str:
+        prompt = format_prompt(user_text)
+        resp = generate(model, tok, prompt, device, args.max_tokens, args.ticks, args.temp)
+        # Self-RAG fallback: if the model detects the retrieved docs don't answer the question, retry without RAG
+        if "does not contain the answer" in resp.lower() and "Using the following documentation:" in prompt:
+            print("  [RAG rejected irrelevant docs -> answering directly]")
+            resp = generate(model, tok, f"Q: {user_text} <ans> ", device, args.max_tokens, args.ticks, args.temp)
+        return resp
+
     if args.prompt is not None:
-        resp = generate(model, tok, format_prompt(args.prompt), device, args.max_tokens, args.ticks, args.temp)
+        resp = answer(args.prompt)
         print(f"Prompt:   {args.prompt}")
         print(f"Response: {resp}")
         return
@@ -124,7 +133,7 @@ def main() -> None:
             break
         if not user_text or user_text.lower() in ("exit", "quit"):
             break
-        resp = generate(model, tok, format_prompt(user_text), device, args.max_tokens, args.ticks, args.temp)
+        resp = answer(user_text)
         print(f"Carousel-25M> {resp}")
 
 
